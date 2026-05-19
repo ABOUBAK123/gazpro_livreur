@@ -26,11 +26,13 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   final Set<int> _knownIds = {};
   Timer? _pollTimer;
   bool _firstLoad = true;
+  double _deliveryFee    = 0;
+  double _totalEarnings  = 0;
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 2, vsync: this);
+    _tabs = TabController(length: 3, vsync: this);
     _load();
     // Polling toutes les 20 secondes
     _pollTimer = Timer.periodic(const Duration(seconds: 20), (_) => _poll());
@@ -60,8 +62,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       _firstLoad = false;
 
       setState(() {
-        _active  = newActive;
-        _history = (res['history'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+        _active        = newActive;
+        _history       = (res['history'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+        _deliveryFee   = (res['deliveryFee']   as num?)?.toDouble() ?? 0;
+        _totalEarnings = (res['totalEarnings'] as num?)?.toDouble() ?? 0;
       });
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -82,8 +86,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
         _notifyNewOrder(added.length);
         _knownIds.addAll(added);
         if (mounted) setState(() {
-          _active  = newActive;
-          _history = (res['history'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+          _active        = newActive;
+          _history       = (res['history'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+          _deliveryFee   = (res['deliveryFee']   as num?)?.toDouble() ?? _deliveryFee;
+          _totalEarnings = (res['totalEarnings'] as num?)?.toDouble() ?? _totalEarnings;
         });
       }
 
@@ -174,6 +180,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
           tabs: [
             Tab(text: 'En cours (${_active.length})'),
             Tab(text: 'Historique (${_history.length})'),
+            const Tab(icon: Icon(Icons.account_balance_wallet_outlined, size: 18), text: 'Revenus'),
           ],
         ),
       ),
@@ -184,6 +191,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               : TabBarView(controller: _tabs, children: [
                   _OrderList(orders: _active, token: widget.token, onRefresh: _load, onUpdateStatus: _updateStatus, active: true),
                   _OrderList(orders: _history, token: widget.token, onRefresh: _load, onUpdateStatus: _updateStatus, active: false),
+                  _EarningsTab(history: _history, deliveryFee: _deliveryFee, totalEarnings: _totalEarnings),
                 ]),
     );
   }
@@ -434,6 +442,121 @@ class _Btn extends StatelessWidget {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
     ),
   );
+}
+
+// ─── Onglet Revenus ───────────────────────────────────────────────────────────
+
+class _EarningsTab extends StatelessWidget {
+  final List<DeliveryOrder> history;
+  final double deliveryFee;
+  final double totalEarnings;
+  const _EarningsTab({required this.history, required this.deliveryFee, required this.totalEarnings});
+
+  @override
+  Widget build(BuildContext context) {
+    final fmt       = NumberFormat('#,###', 'fr_FR');
+    final dateFmt   = DateFormat('dd/MM/yyyy', 'fr_FR');
+    final delivered = history.where((o) => o.status == 'delivered').toList();
+    final cancelled = history.where((o) => o.status == 'cancelled').length;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(children: [
+        // Carte total
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [kPrimary, Color(0xFF2563EB)],
+              begin: Alignment.topLeft, end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: [BoxShadow(color: kPrimary.withOpacity(0.4), blurRadius: 16, offset: const Offset(0, 6))],
+          ),
+          child: Column(children: [
+            const Icon(Icons.account_balance_wallet_rounded, color: Colors.white70, size: 36),
+            const SizedBox(height: 10),
+            const Text('Total revenus livraison', style: TextStyle(color: Colors.white70, fontSize: 13)),
+            const SizedBox(height: 6),
+            Text('${fmt.format(totalEarnings)} FCFA',
+                style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              _StatChip(icon: Icons.check_circle_outline, label: '${delivered.length} livrée${delivered.length > 1 ? "s" : ""}', color: Colors.greenAccent),
+              const SizedBox(width: 12),
+              _StatChip(icon: Icons.local_shipping_outlined, label: '${fmt.format(deliveryFee)} FCFA/livraison', color: Colors.white70),
+            ]),
+          ]),
+        ),
+        const SizedBox(height: 20),
+
+        if (delivered.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(32),
+            child: Column(children: [
+              Icon(Icons.receipt_long_outlined, size: 56, color: Colors.black26),
+              SizedBox(height: 12),
+              Text('Aucune livraison effectuée', style: TextStyle(color: Colors.black45)),
+            ]),
+          )
+        else ...[
+          Row(children: [
+            const Text('Détail des livraisons', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+            const Spacer(),
+            Text('${delivered.length} livraison${delivered.length > 1 ? "s" : ""}',
+                style: const TextStyle(color: Colors.grey, fontSize: 12)),
+          ]),
+          const SizedBox(height: 10),
+          ...delivered.map((o) => Card(
+            margin: const EdgeInsets.only(bottom: 8),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(children: [
+                Container(
+                  width: 36, height: 36,
+                  decoration: BoxDecoration(color: kSuccess.withOpacity(0.12), borderRadius: BorderRadius.circular(8)),
+                  child: const Icon(Icons.check_rounded, color: kSuccess, size: 20),
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(o.clientName, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  Text('${o.brand} ${o.weight}kg · ${o.storeName}',
+                      style: const TextStyle(color: Colors.grey, fontSize: 11)),
+                  if (o.createdAt != null)
+                    Text(dateFmt.format(o.createdAt!.toLocal()),
+                        style: const TextStyle(color: Colors.grey, fontSize: 10)),
+                ])),
+                Text('+${fmt.format(deliveryFee)} FCFA',
+                    style: const TextStyle(color: kSuccess, fontWeight: FontWeight.bold, fontSize: 13)),
+              ]),
+            ),
+          )),
+        ],
+
+        if (cancelled > 0) ...[
+          const SizedBox(height: 8),
+          Text('$cancelled livraison${cancelled > 1 ? "s" : ""} annulée${cancelled > 1 ? "s" : ""} (non comptabilisée${cancelled > 1 ? "s" : ""})',
+              style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        ],
+      ]),
+    );
+  }
+}
+
+class _StatChip extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  const _StatChip({required this.icon, required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Row(mainAxisSize: MainAxisSize.min, children: [
+    Icon(icon, color: color, size: 14),
+    const SizedBox(width: 4),
+    Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+  ]);
 }
 
 class _ErrorState extends StatelessWidget {
