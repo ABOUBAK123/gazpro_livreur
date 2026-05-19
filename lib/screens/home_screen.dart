@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:flutter_ringtone_player/flutter_ringtone_player.dart';
+import 'package:vibration/vibration.dart';
 import '../core/constants.dart';
 import '../core/api_service.dart';
 import '../models/order.dart';
@@ -20,29 +23,100 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   List<DeliveryOrder> _history = [];
   bool _loading = true;
   String? _error;
+  final Set<int> _knownIds = {};
+  Timer? _pollTimer;
+  bool _firstLoad = true;
 
   @override
   void initState() {
     super.initState();
     _tabs = TabController(length: 2, vsync: this);
     _load();
+    // Polling toutes les 20 secondes
+    _pollTimer = Timer.periodic(const Duration(seconds: 20), (_) => _poll());
   }
 
   @override
-  void dispose() { _tabs.dispose(); super.dispose(); }
+  void dispose() {
+    _pollTimer?.cancel();
+    _tabs.dispose();
+    super.dispose();
+  }
 
   Future<void> _load() async {
     setState(() { _loading = true; _error = null; });
     try {
       final res = await ApiService.get('/livreur/${widget.token}');
+      final newActive = (res['active'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+
+      if (!_firstLoad) {
+        final newIds = newActive.map((o) => o.id).toSet();
+        final added  = newIds.difference(_knownIds);
+        if (added.isNotEmpty) _notifyNewOrder(added.length);
+      }
+      _knownIds
+        ..clear()
+        ..addAll(newActive.map((o) => o.id));
+      _firstLoad = false;
+
       setState(() {
-        _active  = (res['active']  as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+        _active  = newActive;
         _history = (res['history'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
       });
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _poll() async {
+    if (!mounted) return;
+    try {
+      final res = await ApiService.get('/livreur/${widget.token}');
+      final newActive = (res['active'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+      final newIds    = newActive.map((o) => o.id).toSet();
+      final added     = newIds.difference(_knownIds);
+
+      if (added.isNotEmpty) {
+        _notifyNewOrder(added.length);
+        _knownIds.addAll(added);
+        if (mounted) setState(() {
+          _active  = newActive;
+          _history = (res['history'] as List? ?? []).map((j) => DeliveryOrder.fromJson(j)).toList();
+        });
+      }
+
+      // Retire les IDs terminés du tracker
+      _knownIds.removeWhere((id) => !newIds.contains(id));
+    } catch (_) {}
+  }
+
+  void _notifyNewOrder(int count) {
+    // Son de notification système
+    FlutterRingtonePlayer().playNotification();
+
+    // Vibration longue
+    Vibration.hasVibrator().then((has) {
+      if (has == true) Vibration.vibrate(pattern: [0, 400, 200, 400]);
+    });
+
+    // Bannière dans l'app
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Row(children: [
+          const Icon(Icons.notifications_active, color: Colors.white),
+          const SizedBox(width: 10),
+          Text('$count nouvelle${count > 1 ? "s" : ""} livraison${count > 1 ? "s" : ""} assignée${count > 1 ? "s" : ""} !',
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+        ]),
+        backgroundColor: kPrimary,
+        duration: const Duration(seconds: 5),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ));
+      // Basculer sur l'onglet "En cours"
+      _tabs.animateTo(0);
     }
   }
 
